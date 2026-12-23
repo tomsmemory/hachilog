@@ -473,4 +473,582 @@
     }
 
     function getSeasonLabel(key) {
-      return
+      return { spring: '春', summer: '夏', autumn: '秋', winter: '冬' }[key] || '春';
+    }
+
+    function splitPlantName(fullName) {
+      const parts = (fullName || '').trim().split(/[\s ]+/);
+      return {
+        species: parts[0] || fullName,
+        tag: parts.slice(1).join(' ')
+      };
+    }
+
+    function handleSeasonChange(val) {
+      state.seasonOverride = val;
+      saveState();
+      renderAll();
+    }
+
+    function renderSeasonHeader() {
+      const sel = document.getElementById('seasonSelect');
+      if (sel) sel.value = state.seasonOverride || 'auto';
+      const s = getCurrentSeason();
+      document.getElementById('seasonBadge').textContent = getSeasonLabel(s);
+      const notice = document.getElementById('seasonNotice');
+      const noticeText = document.getElementById('seasonNoticeText');
+      if (s === 'winter') {
+        notice.classList.remove('hidden');
+        noticeText.textContent = '冬モード稼働中：水やり間隔は「冬の間隔」を基準に表示しています。土が完全に乾いてから2〜3日後の暖かい午前中にあげましょう。';
+      } else {
+        notice.classList.add('hidden');
+      }
+    }
+
+    function getLastWaterLog(plantId) {
+      return state.logs
+        .filter(l => l.plantId === plantId)
+        .sort((a, b) => b.date.localeCompare(a.date))[0] || null;
+    }
+
+    function getDaysInfo(plant) {
+      const season = getCurrentSeason();
+      const interval = season === 'winter' ? Number(plant.intervalWinter || 14) : Number(plant.intervalWarm || 7);
+      const last = getLastWaterLog(plant.id);
+      if (!last) return { text: 'まだ記録がありません', nextText: `目安：${interval}日ごと`, urgent: false };
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const lastDate = new Date(last.date + 'T00:00:00');
+      const diff = Math.floor((today - lastDate) / (1000 * 60 * 60 * 24));
+      const remain = interval - diff;
+      if (remain <= 0) {
+        return { text: `前回：${last.date}（${diff}日前）`, nextText: `水やり時期です（目安：${interval}日）`, urgent: true };
+      }
+      return { text: `前回：${last.date}（${diff}日前）`, nextText: `次回まであと ${remain}日（目安：${interval}日）`, urgent: false };
+    }
+
+    function buildPlantCardHtml(plant, isQrView = false) {
+      const { species, tag } = splitPlantName(plant.name);
+      const info = getDaysInfo(plant);
+      return `
+        <article class="bg-white rounded-2xl p-4 shadow-sm border ${info.urgent ? 'border-amber-300' : 'border-forest-100'} space-y-3">
+          <div class="flex items-start gap-3">
+            ${plant.photo
+              ? `<img src="${plant.photo}" alt="${escapeHtml(species)}" class="w-16 h-16 rounded-xl object-cover shrink-0 border border-forest-100" />`
+              : `<div class="w-16 h-16 rounded-xl bg-forest-50 border border-forest-100 flex items-center justify-center text-2xl shrink-0">🪴</div>`
+            }
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <h3 class="text-base font-bold text-forest-900 break-words">${escapeHtml(species)}</h3>
+                ${tag ? `<span class="text-[11px] bg-forest-100 text-forest-800 font-bold px-2 py-0.5 rounded-full">${escapeHtml(tag)}</span>` : ''}
+              </div>
+              ${plant.place ? `<p class="text-xs text-forest-600 mt-1">📍 ${escapeHtml(plant.place)}</p>` : ''}
+              ${plant.tempMemo ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-2 py-1 mt-1.5 inline-block">🌡️ ${escapeHtml(plant.tempMemo)}</p>` : ''}
+            </div>
+          </div>
+
+          <!-- 推奨環境温度の下に単独配置 -->
+          <button onclick="openWaterModal('${plant.id}')"
+            class="w-full bg-sky-600 hover:bg-sky-700 active:scale-[0.99] text-white font-bold text-sm py-3 rounded-xl shadow-sm transition">
+            💧 水やり完了
+          </button>
+
+          <div class="rounded-xl px-3 py-2 text-xs ${info.urgent ? 'bg-amber-50 text-amber-900 border border-amber-200' : 'bg-forest-50 text-forest-800'}">
+            <div class="font-bold">${info.nextText}</div>
+            <div class="text-[11px] opacity-80 mt-0.5">${info.text}</div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 pt-0.5">
+            <button onclick="openGeminiModal('${plant.id}')"
+              class="flex-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold py-2 px-3 rounded-xl transition">
+              ✨ 育て方をGeminiで調べる
+            </button>
+            <button onclick="openQrModal('${plant.id}')"
+              class="bg-forest-50 hover:bg-forest-100 text-forest-800 border border-forest-200 text-xs font-bold py-2 px-3 rounded-xl">QR</button>
+            <button onclick="openPlantModal('${plant.id}')"
+              class="bg-gray-50 hover:bg-gray-100 text-gray-700 border border-gray-200 text-xs font-bold py-2 px-3 rounded-xl" title="編集">✏️</button>
+            <button onclick="askDeletePlant('${plant.id}')"
+              class="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold py-2 px-3 rounded-xl" title="削除">🗑️</button>
+          </div>
+          ${isQrView ? `<button onclick="exitQrView()" class="w-full text-xs text-forest-700 underline pt-1">← すべての植物一覧に戻る</button>` : ''}
+        </article>
+      `;
+    }
+
+    function renderPlants() {
+      const listEl = document.getElementById('plantsList');
+      const emptyEl = document.getElementById('emptyPlantsMsg');
+      document.getElementById('plantCount').textContent = state.plants.length;
+      if (state.plants.length === 0) {
+        listEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        return;
+      }
+      emptyEl.classList.add('hidden');
+      listEl.innerHTML = state.plants.map(p => buildPlantCardHtml(p, false)).join('');
+    }
+
+    function renderQrFocusIfNeeded() {
+      const params = new URLSearchParams(window.location.search);
+      const pid = params.get('plant');
+      const qrSec = document.getElementById('qrFocusView');
+      const mainSec = document.getElementById('mainView');
+      if (!pid) {
+        qrSec.classList.add('hidden');
+        mainSec.classList.remove('hidden');
+        return;
+      }
+      const plant = state.plants.find(p => p.id === pid);
+      if (!plant) {
+        qrSec.classList.add('hidden');
+        mainSec.classList.remove('hidden');
+        return;
+      }
+      mainSec.classList.add('hidden');
+      qrSec.classList.remove('hidden');
+      qrSec.innerHTML = buildPlantCardHtml(plant, true);
+    }
+
+    function exitQrView() {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('plant');
+      window.history.replaceState({}, '', url.toString());
+      renderAll();
+    }
+
+    function switchTab(tab) {
+      currentTab = tab;
+      ['plants', 'calendar', 'settings'].forEach(t => {
+        document.getElementById(t + 'Tab').classList.toggle('hidden', t !== tab);
+        const btn = document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1) + 'Btn');
+        if (t === tab) {
+          btn.className = 'flex-1 py-2 text-sm font-bold rounded-lg transition bg-white text-forest-900 shadow-sm';
+        } else {
+          btn.className = 'flex-1 py-2 text-sm font-bold rounded-lg transition text-forest-700';
+        }
+      });
+      if (tab === 'calendar') renderCalendar();
+      if (tab === 'settings') {
+        updateStorageMeter();
+        fillCreatorInputs();
+      }
+    }
+
+    function openPlantModal(plantId = null) {
+      document.getElementById('editPlantId').value = plantId || '';
+      document.getElementById('plantPhotoInput').value = '';
+      if (plantId) {
+        const p = state.plants.find(x => x.id === plantId);
+        if (!p) return;
+        document.getElementById('plantModalTitle').textContent = '✏️ 植物を編集';
+        document.getElementById('plantNameInput').value = p.name;
+        document.getElementById('plantPlaceInput').value = p.place || '';
+        document.getElementById('plantTempInput').value = p.tempMemo || '';
+        document.getElementById('intervalWarmInput').value = p.intervalWarm || 7;
+        document.getElementById('intervalWinterInput').value = p.intervalWinter || 14;
+      } else {
+        document.getElementById('plantModalTitle').textContent = '＋ 植物を追加';
+        document.getElementById('plantNameInput').value = '';
+        document.getElementById('plantPlaceInput').value = '';
+        document.getElementById('plantTempInput').value = '';
+        document.getElementById('intervalWarmInput').value = 7;
+        document.getElementById('intervalWinterInput').value = 14;
+      }
+      document.getElementById('plantModal').classList.remove('hidden');
+    }
+
+    async function savePlant(e) {
+      e.preventDefault();
+      const id = document.getElementById('editPlantId').value;
+      const name = document.getElementById('plantNameInput').value.trim();
+      const place = document.getElementById('plantPlaceInput').value.trim();
+      const tempMemo = document.getElementById('plantTempInput').value.trim();
+      const intervalWarm = Number(document.getElementById('intervalWarmInput').value) || 7;
+      const intervalWinter = Number(document.getElementById('intervalWinterInput').value) || 14;
+      const file = document.getElementById('plantPhotoInput').files[0];
+      let photoData = null;
+      if (file) photoData = await compressImage(file, 640, 0.72);
+
+      if (id) {
+        const target = state.plants.find(p => p.id === id);
+        if (target) {
+          target.name = name;
+          target.place = place;
+          target.tempMemo = tempMemo;
+          target.intervalWarm = intervalWarm;
+          target.intervalWinter = intervalWinter;
+          if (photoData) target.photo = photoData;
+        }
+        showToast('植物情報を更新しました');
+      } else {
+        state.plants.push({
+          id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          name, place, tempMemo, intervalWarm, intervalWinter,
+          photo: photoData || '',
+          createdAt: new Date().toISOString()
+        });
+        showToast('植物を追加しました');
+      }
+      saveState();
+      closeModal('plantModal');
+      renderAll();
+    }
+
+    function askDeletePlant(plantId) {
+      const p = state.plants.find(x => x.id === plantId);
+      if (!p) return;
+      openConfirmModal(
+        '植物の削除',
+        `「${p.name}」と関連する水やり履歴をすべて削除します。よろしいですか？`,
+        () => {
+          state.plants = state.plants.filter(x => x.id !== plantId);
+          state.logs = state.logs.filter(l => l.plantId !== plantId);
+          saveState();
+          renderAll();
+          showToast('削除しました');
+        }
+      );
+    }
+
+    function openWaterModal(plantId) {
+      const p = state.plants.find(x => x.id === plantId);
+      if (!p) return;
+      document.getElementById('waterPlantId').value = plantId;
+      document.getElementById('waterPlantLabel').textContent = p.name;
+      document.getElementById('waterDateInput').value = toYmd(new Date());
+      document.getElementById('waterFertInput').checked = false;
+      document.getElementById('waterMemoInput').value = '';
+      document.getElementById('waterPhotoInput').value = '';
+      document.getElementById('waterModal').classList.remove('hidden');
+    }
+
+    async function submitWaterLog(e) {
+      e.preventDefault();
+      const plantId = document.getElementById('waterPlantId').value;
+      const p = state.plants.find(x => x.id === plantId);
+      if (!p) return;
+      const date = document.getElementById('waterDateInput').value;
+      const fertilizer = document.getElementById('waterFertInput').checked;
+      const memo = document.getElementById('waterMemoInput').value.trim();
+      const file = document.getElementById('waterPhotoInput').files[0];
+      let photo = '';
+      if (file) photo = await compressImage(file, 640, 0.72);
+
+      state.logs.push({
+        id: 'l_' + Date.now(),
+        plantId, date, fertilizer, memo, photo
+      });
+      saveState();
+      closeModal('waterModal');
+      renderAll();
+
+      const ymd = date.replace(/-/g, '');
+      const title = encodeURIComponent(`💧 ${p.name}${fertilizer ? '（肥料あり）' : ''}`);
+      const details = encodeURIComponent(`HachiLog水やり記録\nメモ：${memo || 'なし'}\n※写真・詳細はHachiLogアプリ内で確認できます。`);
+      document.getElementById('gcalLinkBtn').href =
+        `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${ymd}/${ymd}&details=${details}`;
+      document.getElementById('calendarPromptModal').classList.remove('hidden');
+    }
+
+    function openQrModal(plantId) {
+      const p = state.plants.find(x => x.id === plantId);
+      if (!p) return;
+      currentQrPlant = p;
+      document.getElementById('qrModalTitle').textContent = `${p.name} のQR`;
+      document.getElementById('qrSubInfo').textContent = [p.place, p.tempMemo].filter(Boolean).join(' / ');
+      const target = document.getElementById('qrCanvasTarget');
+      target.innerHTML = '';
+      const base = window.location.href.split('?')[0];
+      const qrUrl = `${base}?plant=${encodeURIComponent(p.id)}`;
+      new QRCode(target, { text: qrUrl, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M });
+      document.getElementById('qrModal').classList.remove('hidden');
+    }
+
+    function downloadQrLabelPng() {
+      if (!currentQrPlant) return;
+      const qrCanvas = document.querySelector('#qrCanvasTarget canvas');
+      if (!qrCanvas) { showToast('QR画像を準備中です'); return; }
+      const canvas = document.createElement('canvas');
+      canvas.width = 600;
+      canvas.height = 760;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 600, 760);
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(20, 20, 560, 720);
+
+      ctx.fillStyle = '#14532d';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🌿 HachiLog（ハチログ）', 300, 86);
+      ctx.font = '18px sans-serif';
+      ctx.fillStyle = '#498362';
+      ctx.fillText('〜鉢のQRからワンタップ。カレンダーでつづる植物生活〜', 300, 122);
+
+      ctx.drawImage(qrCanvas, 120, 165, 360, 360);
+
+      const { species, tag } = splitPlantName(currentQrPlant.name);
+      ctx.fillStyle = '#14532d';
+      ctx.font = 'bold 36px sans-serif';
+      ctx.fillText(species, 300, 585);
+      if (tag) {
+        ctx.font = 'bold 24px sans-serif';
+        ctx.fillStyle = '#2b533d';
+        ctx.fillText(`[ ${tag} ]`, 300, 625);
+      }
+      ctx.font = '20px sans-serif';
+      ctx.fillStyle = '#498362';
+      if (currentQrPlant.place) ctx.fillText(`📍 ${currentQrPlant.place}`, 300, 668);
+      if (currentQrPlant.tempMemo) ctx.fillText(`🌡️ ${currentQrPlant.tempMemo}`, 300, 704);
+
+      const a = document.createElement('a');
+      a.download = `hachilog_qr_${species}_${toYmd(new Date())}.png`;
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+      showToast('QRラベルPNGを保存しました');
+    }
+
+    function openGeminiModal(plantId) {
+      const p = state.plants.find(x => x.id === plantId);
+      if (!p) return;
+      const { species } = splitPlantName(p.name);
+      const season = getSeasonLabel(getCurrentSeason());
+      const prompt = [
+        `観葉植物「${species}」の${season}の育て方を教えてください。`,
+        p.tempMemo ? `（推奨環境温度メモ：${p.tempMemo}）` : '',
+        '・水やりの頻度とタイミングのコツ',
+        '・日当たり・置き場所の注意点',
+        '・この季節に気をつけるべきトラブル'
+      ].filter(Boolean).join('\n');
+      document.getElementById('geminiPromptText').value = prompt;
+      document.getElementById('googleSearchLink').href =
+        `https://www.google.com/search?q=${encodeURIComponent(`${species} ${season} 育て方`)}`;
+      document.getElementById('geminiModal').classList.remove('hidden');
+    }
+
+    function copyGeminiPrompt() {
+      const ta = document.getElementById('geminiPromptText');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(ta.value).then(() => {
+          showToast('質問文をコピーしました');
+        }).catch(() => fallbackCopy(ta));
+      } else {
+        fallbackCopy(ta);
+      }
+    }
+
+    function fallbackCopy(ta) {
+      ta.select();
+      document.execCommand('copy');
+      showToast('質問文をコピーしました');
+    }
+
+    function shiftCalendarMonth(diff) {
+      calMonth += diff;
+      if (calMonth < 0) { calMonth = 11; calYear--; }
+      if (calMonth > 11) { calMonth = 0; calYear++; }
+      renderCalendar();
+    }
+
+    function renderCalendar() {
+      document.getElementById('calendarTitle').textContent = `${calYear}年 ${calMonth + 1}月`;
+      const grid = document.getElementById('calendarGrid');
+      const firstDay = new Date(calYear, calMonth, 1).getDay();
+      const lastDate = new Date(calYear, calMonth + 1, 0).getDate();
+      let html = '';
+      for (let i = 0; i < firstDay; i++) html += '<div></div>';
+      for (let d = 1; d <= lastDate; d++) {
+        const ymd = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const dayLogs = state.logs.filter(l => l.date === ymd);
+        const hasPhoto = dayLogs.some(l => l.photo);
+        html += `
+          <button onclick="openDayDetail('${ymd}')"
+            class="h-12 rounded-xl border text-xs flex flex-col items-center justify-center transition ${dayLogs.length ? 'bg-forest-50 border-forest-300 font-bold text-forest-900' : 'border-transparent hover:bg-gray-50 text-gray-700'}">
+            <span>${d}</span>
+            ${dayLogs.length ? `<span class="text-[10px]">💧${hasPhoto ? '📷' : ''}</span>` : ''}
+          </button>
+        `;
+      }
+      grid.innerHTML = html;
+    }
+
+    function openDayDetail(ymd) {
+      const logs = state.logs.filter(l => l.date === ymd);
+      document.getElementById('dayDetailTitle').textContent = `${ymd} の記録`;
+      const list = document.getElementById('dayDetailList');
+      if (logs.length === 0) {
+        list.innerHTML = '<p class="text-xs text-gray-500">この日の記録はありません。</p>';
+      } else {
+        list.innerHTML = logs.map(l => {
+          const p = state.plants.find(x => x.id === l.plantId);
+          return `
+            <div class="bg-forest-50 rounded-xl p-3 text-xs space-y-1.5 border border-forest-100">
+              <div class="font-bold text-forest-900">🪴 ${escapeHtml(p ? p.name : '削除された植物')} ${l.fertilizer ? '<span class="ml-1 bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full text-[10px]">肥料あり</span>' : ''}</div>
+              ${l.memo ? `<p class="text-forest-800">${escapeHtml(l.memo)}</p>` : ''}
+              ${l.photo ? `<img src="${l.photo}" class="w-full max-h-48 object-cover rounded-lg border border-forest-200" />` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+      document.getElementById('dayDetailModal').classList.remove('hidden');
+    }
+
+    function updateStorageMeter() {
+      const raw = localStorage.getItem(STORAGE_KEY) || '';
+      const kb = (new Blob([raw]).size / 1024).toFixed(1);
+      const maxKb = 5120;
+      const pct = Math.min(100, Math.round((kb / maxKb) * 100));
+      const bar = document.getElementById('storageBar');
+      const text = document.getElementById('storageText');
+      if (bar) bar.style.width = `${pct}%`;
+      if (text) text.textContent = `${kb} KB / 約 5,120 KB（${pct}%）`;
+    }
+
+    function exportBackup() {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `hachilog_backup_${toYmd(new Date())}.json`;
+      a.click();
+      showToast('バックアップJSONを保存しました');
+    }
+
+    function importBackup(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          if (!Array.isArray(parsed.plants)) throw new Error('invalid');
+          state = {
+            plants: parsed.plants,
+            logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+            seasonOverride: parsed.seasonOverride || 'auto',
+            creator: Object.assign({}, DEFAULT_STATE.creator, parsed.creator || {})
+          };
+          saveState();
+          renderAll();
+          showToast('データを復元しました');
+        } catch (err) {
+          showToast('JSONファイルの形式が正しくありません');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    }
+
+    function resetAllData() {
+      state = { plants: [], logs: [], seasonOverride: 'auto', creator: Object.assign({}, DEFAULT_STATE.creator) };
+      saveState();
+      renderAll();
+      showToast('全データを初期化しました');
+    }
+
+    function fillCreatorInputs() {
+      document.getElementById('creatorNameInput').value = state.creator.name || '';
+      document.getElementById('creatorMessageInput').value = state.creator.message || '';
+      document.getElementById('creatorXInput').value = state.creator.xUrl || '';
+      document.getElementById('creatorNoteInput').value = state.creator.noteUrl || '';
+    }
+
+    function saveCreatorSettings() {
+      state.creator = {
+        name: document.getElementById('creatorNameInput').value.trim() || 'HachiLog（ハチログ）制作者',
+        message: document.getElementById('creatorMessageInput').value.trim(),
+        xUrl: document.getElementById('creatorXInput').value.trim(),
+        noteUrl: document.getElementById('creatorNoteInput').value.trim()
+      };
+      saveState();
+      renderFooter();
+      showToast('制作者設定を保存しました');
+    }
+
+    function renderFooter() {
+      document.getElementById('footerCreator').textContent = `Created by ${state.creator.name || 'HachiLog（ハチログ）制作者'}`;
+      const msgEl = document.getElementById('footerMessage');
+      if (state.creator.message) {
+        msgEl.textContent = state.creator.message;
+        msgEl.classList.remove('hidden');
+      } else {
+        msgEl.classList.add('hidden');
+      }
+      const links = [];
+      if (state.creator.xUrl) links.push(`<a href="${escapeHtml(state.creator.xUrl)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-bold text-forest-700 hover:underline">𝕏</a>`);
+      if (state.creator.noteUrl) links.push(`<a href="${escapeHtml(state.creator.noteUrl)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-bold text-forest-700 hover:underline">note</a>`);
+      document.getElementById('footerLinks').innerHTML = links.join('');
+    }
+
+    function openDisclaimerModal() {
+      document.getElementById('disclaimerModal').classList.remove('hidden');
+    }
+
+    function openConfirmModal(title, msg, cb) {
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMessage').textContent = msg;
+      confirmCallback = cb;
+      document.getElementById('confirmModal').classList.remove('hidden');
+    }
+
+    document.getElementById('confirmOkBtn').addEventListener('click', () => {
+      const cb = confirmCallback;
+      closeModal('confirmModal');
+      if (cb) cb();
+    });
+
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+    }
+
+    function compressImage(file, maxSize, quality) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function toYmd(date) {
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[s]));
+    }
+
+    function renderAll() {
+      renderSeasonHeader();
+      renderQrFocusIfNeeded();
+      renderPlants();
+      renderCalendar();
+      renderFooter();
+      updateStorageMeter();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>
